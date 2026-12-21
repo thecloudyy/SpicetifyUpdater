@@ -104,7 +104,7 @@ namespace SpicetifyUpdater
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var request = (HttpWebRequest)WebRequest.Create(url);
-            request.UserAgent = "SpicetifyUpdater/3.0";
+            request.UserAgent = "SpicetifyUpdater/3.1";
             request.Timeout = request.ReadWriteTimeout = probe ? 8000 : 25000;
             request.AllowAutoRedirect = !probe;
             if (probe) request.Method = "HEAD";
@@ -194,8 +194,8 @@ namespace SpicetifyUpdater
                 background_updater_installed = Watcher.Installed, background_updater_running = Watcher.Running,
                 Exe = Locations.FindCli(), Data = Locations.Data
             };
-            string packages = Path.Combine(Locations.Local, "Packages");
-            s.spotify_store = Directory.Exists(packages) && Directory.EnumerateDirectories(packages, "SpotifyAB.SpotifyMusic*").Any();
+            try { s.spotify_store = SpotifySetup.StoreInstalled(); }
+            catch (System.ComponentModel.Win32Exception) { /* Setup retries the check before launching. */ }
             if (s.spotify_desktop)
             {
                 var v = FileVersionInfo.GetVersionInfo(Locations.Player);

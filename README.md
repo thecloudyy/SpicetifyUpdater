@@ -6,22 +6,31 @@ Manage [Spicetify CLI](https://github.com/spicetify/cli) and [Marketplace](https
 
 ## Get started
 
-1. Use Windows 10 or 11 with **.NET Framework 4.8 or newer**. Install [Spotify Desktop](https://www.spotify.com/download/windows/) from Spotify. The Microsoft Store edition is unsupported by this updater.
-2. Open Spotify, sign in and let it create its preferences.
-3. Run `SpicetifyUpdater.exe` as a regular user. Select **Install Spicetify**, **Complete installation**, **Update Spicetify** or **Reapply to Spotify** depending on the detected state.
+1. Run `SpicetifyUpdater.exe` as a regular user on Windows 10 or 11 with **.NET Framework 4.8 or newer**.
+2. If Spotify is missing, choose **Install Spotify Desktop**. If you use the Microsoft Store edition, choose **Switch to Spotify Desktop** and confirm the change. Skip this step if the desktop edition is already installed.
+3. Finish Spotify setup and sign in. The updater checks for the desktop app and its preferences for up to five minutes. Click **Refresh** if you finish later.
+4. Choose **Install Spicetify**, **Complete installation**, **Update Spicetify** or **Reapply to Spotify**.
+
+### Switching from Microsoft Store Spotify
+
+The updater downloads [SpotifySetup.exe](https://download.scdn.co/SpotifySetup.exe) directly from Spotify. It checks that Windows trusts the signature and that the publisher is Spotify AB before removing the Store edition or starting setup. A failed download or signature check leaves the Store app in place.
+
+**Switching removes the Store app for your Windows account.** Spotify may close, and you may lose offline downloads and local settings. If desktop setup fails after removal, select **Check installation** and retry **Install Spotify Desktop**. You can also use the direct download above.
+
+If both editions are installed, **Remove Store edition** is optional and keeps Spotify Desktop. Store removal always requires confirmation in the app. The background updater never installs Spotify or removes the Store app.
 
 **Upgrading from the Python build?** Replace the downloaded EXE. If you enabled background updates before, select **Remove** in the Background updates row and then **Enable** to replace the older Startup copy. This leaves your Spicetify setup in place.
 
 ## What changed in v3
 
-| | Previous release | v3.0.0 |
+| | Original Python release | v3.1.0 |
 | --- | ---: | ---: |
-| EXE download | 38,135,708 bytes | 58,368 bytes (57 KiB) |
+| EXE download | 38,135,708 bytes | 66,048 bytes (64.5 KiB) |
 | App runtime | Bundled Python and Tk | Windows .NET Framework |
 | Background checks | Local scan every 20 seconds | Spotify file events and a 30-minute release check |
 | Routine downloads | Both packages | Only missing, outdated or unversioned packages |
 
-The EXE is **99.85% smaller**. This measures the updater download. Spotify, the shared Windows runtime, Spicetify CLI and Marketplace are separate. The updater streams packages to a temporary folder and checks their layout before closing Spotify. It preserves your selected custom theme.
+The EXE is **99.83% smaller**. This measures the updater download. Spotify, the shared Windows runtime, Spicetify CLI and Marketplace are separate. The updater streams packages to a temporary folder and checks their layout before closing Spotify. It preserves your selected custom theme.
 
 ## Controls
 
@@ -60,6 +69,6 @@ Clone this repository on Windows and run the following in PowerShell 7 with .NET
 
 The script uses the Windows .NET Framework C# compiler and writes `dist\SpicetifyUpdater.exe`. There is no package restore. Omit `-Test` for a build only.
 
-Tests use a temporary directory and a simulated CLI. They cover status, patch detection, version checks, archive handling, configuration, repair, restore, watcher notifications, and UI actions. To also validate real package layouts, place the Windows CLI ZIP at `build\cli.zip` and the Marketplace ZIP at `build\marketplace.zip` before testing.
+Tests use temporary files, a simulated CLI and simulated Store removal. They cover Spotify setup, status, patch detection, version checks, archive handling, configuration, repair, restore, watcher notifications and UI actions. Optional fixtures include `build\cli.zip`, `build\marketplace.zip` and `build\SpotifySetup.exe`. Tests verify the Spotify installer signature without launching setup.
 
 See the [Spicetify getting started guide](https://spicetify.app/docs/getting-started) for upstream setup and compatibility information.

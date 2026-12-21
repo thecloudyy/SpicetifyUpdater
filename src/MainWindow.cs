@@ -15,7 +15,9 @@ namespace SpicetifyUpdater
         static readonly Color Orange = Color.FromArgb(255, 141, 66);
         static readonly Color Green = Color.FromArgb(101, 221, 165);
         readonly Label title, description, cli, market, spotify, background, notice;
-        readonly Button primary, repair, restore, uninstall, refresh, toggle, details;
+        readonly Button primary, repair, restore, uninstall, refresh, toggle, details, removeStore;
+        readonly Timer setupTimer = new Timer { Interval = 2000 };
+        DateTime setupDeadline;
         readonly TextBox activity;
         readonly CheckBox close;
         readonly ProgressBar bar;
@@ -100,6 +102,10 @@ namespace SpicetifyUpdater
             toggle = MakeButton(panel, "Enable", 379, 13, 97, 33, Toggle);
             bar = Place(new ProgressBar { Visible = false }, this, 24, 470, 490, 4);
             notice = Caption(this, "", 22, 478, 376, 25, Muted, 9);
+            removeStore = MakeButton(this, "Remove Store edition", 24, 473, 176, 31, RemoveStore);
+            removeStore.Visible = false;
+            setupTimer.Tick += delegate { CheckSetup(); };
+            Disposed += delegate { setupTimer.Dispose(); };
             details = MakeButton(this, "View log", 410, 473, 104, 31, Expand);
             details.BackColor = BackColor;
             details.ForeColor = Muted;
@@ -148,6 +154,8 @@ namespace SpicetifyUpdater
             close.Enabled = !working;
             refresh.Enabled = !checking && !working;
             bar.Visible = working;
+            removeStore.Visible = ready && !status.uac_elevated && status.spotify_desktop && status.spotify_store;
+            notice.Visible = !removeStore.Visible;
         }
 
         static void ShowComponent(Label label, string value, bool ok)
@@ -170,11 +178,14 @@ namespace SpicetifyUpdater
             title.ForeColor = Orange;
             if (s.uac_elevated)
                 Display("Administrator mode", "Reopen as a regular user to manage your installation.", "Reopen normally");
+            else if (!s.spotify_desktop && setupTimer.Enabled)
+                Display("Spotify setup started", "Finish setup and sign in to Spotify. This window will update automatically.", "Check installation");
+            else if (!s.spotify_desktop && s.spotify_store)
+                Display("Microsoft Store edition detected", "Spicetify needs Spotify Desktop. Switch editions using the installer from Spotify.", "Switch to Spotify Desktop");
             else if (!s.spotify_desktop)
-                Display(s.spotify_store ? "Microsoft Store edition detected" : "Spotify Desktop is missing",
-                    "Get the desktop version of Spotify, sign in once, then refresh this window.", "Download Spotify Desktop");
+                Display("Spotify Desktop is missing", "Download and run Spotify’s signed desktop installer directly from this app.", "Install Spotify Desktop");
             else if (!s.spotify_prefs)
-                Display("Open Spotify once", "Sign in to Spotify to create your preferences, then refresh this window.", "Open Spotify");
+                Display("Open Spotify once", "Sign in to Spotify to create your preferences. Then return here to install Spicetify.", "Open Spotify");
             else if (s.state == "not_installed")
                 Display("Ready to install", "Install Spicetify CLI and Marketplace together to customize Spotify.", "Install Spicetify");
             else if (s.state == "incomplete")
@@ -214,7 +225,13 @@ namespace SpicetifyUpdater
             {
                 var local = await Task.Run(() => Status.Local());
                 if (IsDisposed || id != generation) return;
+                if (local.Ready) setupTimer.Stop();
                 Render(local);
+                if (!local.Ready)
+                {
+                    notice.Text = setupTimer.Enabled ? "Waiting for Spotify..." : "Spotify Desktop is required for Spicetify.";
+                    return;
+                }
                 notice.Text = "Checking releases...";
                 var remote = await Task.Run(() => local.WithReleases());
                 if (IsDisposed || id != generation) return;
@@ -246,11 +263,52 @@ namespace SpicetifyUpdater
                                   "\"" + Application.ExecutablePath + "\"");
                     Close();
                 }
-                else if (!status.spotify_desktop) Process.Start("https://www.spotify.com/download/windows/");
-                else if (!status.spotify_prefs) Process.Start(Locations.Player);
+                else if (!status.spotify_desktop && setupTimer.Enabled)
+                {
+                    setupTimer.Stop();
+                    Reload();
+                }
+                else if (!status.spotify_desktop)
+                {
+                    bool store = status.spotify_store;
+                    if (store && !Confirm("Remove Microsoft Store Spotify for this Windows account and run Spotify’s desktop installer?\n\n" +
+                        "Spotify may close. You may lose offline downloads and local settings and need to sign in again.\n\n" +
+                        "The installer will be downloaded and verified before removal.")) return;
+                    Work(() => SpotifySetup.Install(store, Log, Progress), WaitForSpotify);
+                }
+                else if (!status.spotify_prefs)
+                {
+                    Process.Start(Locations.Player).Dispose();
+                    WaitForSpotify();
+                }
                 else Run(status.state == "up_to_date" || status.state == "not_applied" ? Operation.Reapply : Operation.Install);
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, Text); }
+        }
+
+        void WaitForSpotify()
+        {
+            setupDeadline = DateTime.UtcNow.AddMinutes(5);
+            setupTimer.Start();
+        }
+
+        void CheckSetup()
+        {
+            if (working || checking || status == null) return;
+            if (DateTime.UtcNow >= setupDeadline)
+            {
+                setupTimer.Stop();
+                Reload();
+            }
+            else if (File.Exists(Locations.Player) && (!status.spotify_desktop || File.Exists(Path.Combine(Locations.Spotify, "prefs"))))
+                Reload();
+        }
+
+        void RemoveStore()
+        {
+            if (!Confirm("Keep Spotify Desktop and remove Microsoft Store Spotify for this Windows account?\n\n" +
+                "The Store app may close and its offline downloads and local settings may be lost.")) return;
+            Work(() => { SpotifySetup.RemoveStore(); Log("Removed the Microsoft Store edition."); });
         }
 
         bool Confirm(string message)
@@ -281,14 +339,18 @@ namespace SpicetifyUpdater
             });
         }
 
-        async void Work(Action action)
+        async void Work(Action action, Action onSuccess = null)
         {
             ++generation;
             working = true;
             bar.Value = 0;
             notice.Text = "Working...";
             EnabledActions();
-            try { await Task.Run(() => Watcher.Exclusive(action)); }
+            try
+            {
+                await Task.Run(() => Watcher.Exclusive(action));
+                if (onSuccess != null) onSuccess();
+            }
             catch (Exception ex)
             {
                 Log(ex.Message);

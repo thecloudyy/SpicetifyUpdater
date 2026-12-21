@@ -57,7 +57,7 @@ namespace SpicetifyUpdater
             return arch == "ARM64" ? "arm64" : Environment.Is64BitOperatingSystem ? "x64" : "x32";
         }
 
-        void Download(string url, string path, string label, int begin, int end)
+        internal void Download(string url, string path, string label, int begin, int end)
         {
             log(label);
             progress(begin, label);

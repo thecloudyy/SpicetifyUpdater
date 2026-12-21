@@ -132,7 +132,66 @@ namespace SpicetifyUpdater
                 }
                 status.spotify_desktop = false;
                 window.Render(status);
-                Check(window.Controls.OfType<Button>().Any(b => b.Text == "Download Spotify Desktop"), "missing player");
+                Check(window.Controls.OfType<Button>().Any(b => b.Text == "Install Spotify Desktop" && b.Enabled), "missing player");
+                status.spotify_store = true;
+                window.Render(status);
+                Check(window.Controls.OfType<Button>().Any(b => b.Text == "Switch to Spotify Desktop" && b.Enabled), "Store migration");
+                using (var bitmap = new Bitmap(window.Width, window.Height))
+                {
+                    window.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(@"build\switch.png");
+                }
+                status.spotify_desktop = true;
+                status.spotify_prefs = false;
+                window.Render(status);
+                Check(window.Controls.OfType<Button>().Any(b => b.Text == "Remove Store edition" && b.Visible), "coexisting editions");
+                Check(window.Controls.OfType<Button>().Any(b => b.Text == "Open Spotify" && b.Enabled), "first sign-in");
+                status.uac_elevated = true;
+                window.Render(status);
+                Check(!window.Controls.OfType<Button>().Any(b => b.Text == "Remove Store edition" && b.Visible), "no elevated removal");
+            }
+        }
+
+        static void SpotifyMigration()
+        {
+            bool store = true;
+            string calls = "";
+            Action verify = () => calls += "verify ";
+            Action remove = () => { store = false; calls += "remove "; };
+            Action launch = () => calls += "launch";
+            try { SpotifySetup.Switch(false, verify, () => store, remove, launch); }
+            catch (InvalidOperationException) { }
+            Check(store && calls == "verify ", "no removal without consent");
+
+            calls = "";
+            try { SpotifySetup.Switch(true, () => { throw new IOException(); }, () => store, remove, launch); }
+            catch (IOException) { }
+            Check(store && calls == "", "verification failure preserves the Store app");
+            try { SpotifySetup.Switch(true, verify, () => store, () => { throw new IOException(); }, launch); }
+            catch (IOException) { }
+            Check(calls == "verify ", "removal error prevents launch");
+            calls = "";
+            try { SpotifySetup.Switch(true, verify, () => store, delegate { }, launch); }
+            catch (InvalidOperationException) { }
+            Check(calls == "verify ", "still registered after removal");
+
+            calls = "";
+            SpotifySetup.Switch(true, verify, () => store, remove, launch);
+            Check(!store && calls == "verify remove launch", "verified Store switch order");
+            calls = "";
+            SpotifySetup.Switch(false, verify, () => store, remove, launch);
+            Check(calls == "verify launch", "direct installation");
+            Check(SpotifySetup.Url == "https://download.scdn.co/SpotifySetup.exe", "official installer URL");
+
+            bool rejected = false;
+            try { SpotifySetup.Verify(Application.ExecutablePath); }
+            catch (InvalidOperationException) { rejected = true; }
+            Check(rejected, "reject unsigned executable");
+            string file = Path.GetFullPath(@"build\SpotifySetup.exe");
+            if (File.Exists(file))
+            {
+                using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read)) SpotifySetup.Verify(file);
+                Console.WriteLine("Verified Spotify AB signature on the official installer.");
             }
         }
 
@@ -206,6 +265,7 @@ namespace SpicetifyUpdater
                 Archives(root);
                 WatchChanges(root);
                 Commands(root);
+                SpotifyMigration();
                 Interface();
                 Console.WriteLine("Passed {0} checks.", count);
                 return 0;
