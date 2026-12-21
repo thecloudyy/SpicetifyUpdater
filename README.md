@@ -1,51 +1,65 @@
 # Spicetify Updater
 
-A clean, user-friendly Windows desktop app written in Python that installs, updates, repairs, and manages **[Spicetify CLI](https://spicetify.app)** and **[Spicetify Marketplace](https://github.com/spicetify/marketplace)** together as a single unified setup.
+[**Download SpicetifyUpdater.exe**](https://github.com/thecloudyy/SpicetifyUpdater/releases/latest/download/SpicetifyUpdater.exe) · [Release notes and SHA-256](https://github.com/thecloudyy/SpicetifyUpdater/releases/latest)
 
-## Download
+Manage [Spicetify CLI](https://github.com/spicetify/cli) and [Marketplace](https://github.com/spicetify/marketplace) together on Windows. The app checks both components, detects when a Spotify update removes a patch, and offers the next action.
 
-Download **`SpicetifyUpdater.exe`** from the [Releases page](https://github.com/thecloudyy/SpicetifyUpdater/releases/latest) and run it — no Python or terminal required.
+## Get started
 
-## Features
+1. Use Windows 10 or 11 with **.NET Framework 4.8 or newer**. Install [Spotify Desktop](https://www.spotify.com/download/windows/) from Spotify. The Microsoft Store edition is unsupported by this updater.
+2. Open Spotify, sign in and let it create its preferences.
+3. Run `SpicetifyUpdater.exe` as a regular user. Select **Install Spicetify**, **Complete installation**, **Update Spicetify** or **Reapply to Spotify** depending on the detected state.
 
-- **Unified Installation (CLI + Marketplace together)** — Spicetify is only counted as installed when **both** Spicetify CLI and Spicetify Marketplace are installed and enabled. No separate downloads or split steps.
-- **Simple, Clutter-Free UI** — Built with CustomTkinter. Shows a single status card with one clear primary action (`Install Spicetify`, `Update Spicetify`, or `Reapply to Spotify`), plus quick `Repair`, `Restore Spotify`, and `Uninstall` actions and a collapsible activity log.
-- **Follows Official Spicetify Docs** — Mirrors the official [Spicetify Windows installation guide](https://spicetify.app/docs/getting-started):
-  - Checks for classic Desktop Spotify (warns if Microsoft Store Spotify is detected or if Spotify hasn't been opened once yet).
-  - Installs Spicetify CLI into `%LOCALAPPDATA%\spicetify` and adds it to your user `PATH`.
-  - Installs Spicetify Marketplace into `%APPDATA%\spicetify\CustomApps\marketplace`, adds the placeholder `color.ini` theme (without overwriting your existing custom theme), registers `marketplace` in `custom_apps`, sets `inject_css 1` and `replace_colors 1`, and runs `spicetify backup apply`.
-  - Uninstall runs `spicetify restore`, removes `%APPDATA%\spicetify` and `%LOCALAPPDATA%\spicetify`, and cleans up your user `PATH`.
-- **Detects Missing/Wiped Patches** — Detects when Spotify auto-updates and wipes Spicetify/Marketplace, prompting a one-click reapply.
-- **Optional Background Auto-Updater** — One-click **Install** / **Remove** in the UI registers a lightweight per-user Windows Startup watcher (`--background`) that automatically updates or repairs Spicetify whenever a new release drops or Spotify wipes it.
-- **Auto-close & Reopen Spotify** — Automatically closes Spotify before patching and reopens it afterward.
-- **Zero GitHub API Quota Usage** — Checks latest versions via GitHub release redirects, falling back to the API only if needed.
+**Upgrading from the Python build?** Replace the downloaded EXE. If you enabled background updates before, select **Remove** in the Background updates row and then **Enable** to replace the older Startup copy. This leaves your Spicetify setup in place.
 
-## Running from Source
+## What changed in v3
 
-```bash
-pip install -r requirements.txt
-python main.py
+| | Previous release | v3.0.0 |
+| --- | ---: | ---: |
+| EXE download | 38,135,708 bytes | 58,368 bytes (57 KiB) |
+| App runtime | Bundled Python and Tk | Windows .NET Framework |
+| Background checks | Local scan every 20 seconds | Spotify file events and a 30-minute release check |
+| Routine downloads | Both packages | Only missing, outdated or unversioned packages |
+
+The EXE is **99.85% smaller**. This measures the updater download. Spotify, the shared Windows runtime, Spicetify CLI and Marketplace are separate. The updater streams packages to a temporary folder and checks their layout before closing Spotify. It preserves your selected custom theme.
+
+## Controls
+
+- **Repair** downloads both packages again, refreshes the configuration and reapplies the patches.
+- **Restore Spotify** reverts Spotify and keeps your Spicetify settings. If the watcher is enabled, the app asks to disable it so the patch stays removed.
+- **Uninstall** asks for confirmation before removing the watcher, the default Spicetify folders, legacy `%USERPROFILE%\spicetify-cli`, and their user PATH entries. Back up any customizations first. Data in a custom CLI user directory stays in place.
+- **Close and reopen Spotify automatically** restarts a running desktop player around changes. Clear this option to handle Spotify yourself.
+- **View log** shows commands and errors. **Refresh** checks for local changes and upstream releases.
+
+### Optional background updates
+
+**Enable** copies the updater to `%LOCALAPPDATA%\SpicetifyUpdater`, registers the current user's Windows Startup entry and starts the watcher. **Remove** stops it and removes the entry. The watcher can close and reopen Spotify when updating or repairing it.
+
+The watcher reacts to Spotify file replacements, waits five seconds for writes to settle, and checks GitHub every 30 minutes when a setup exists. It leaves a completely absent installation alone. The rotating log is in `%LOCALAPPDATA%\SpicetifyUpdater\background.log`.
+
+## Command line
+
+In PowerShell, pipe the Windows GUI executable's output to read the JSON status.
+
+```powershell
+.\SpicetifyUpdater.exe --status | ConvertFrom-Json
+.\SpicetifyUpdater.exe --status --offline | ConvertFrom-Json
 ```
 
-To print the detected installation status as JSON without opening the GUI:
+`--offline` skips GitHub. Remote version fields are null in this mode. The app queries GitHub release redirects first and falls back to the GitHub API. Version checks for CLI and Marketplace run concurrently.
 
-```bash
-python main.py --status
+`--background` runs the watcher. **`--background --once` can make changes** and exits after one update or repair cycle.
+
+## Build and test
+
+Clone this repository on Windows and run the following in PowerShell 7 with .NET Framework 4.8 installed.
+
+```powershell
+.\build.ps1 -Test
 ```
 
-## Building the Standalone `.exe`
+The script uses the Windows .NET Framework C# compiler and writes `dist\SpicetifyUpdater.exe`. There is no package restore. Omit `-Test` for a build only.
 
-```bash
-python build_exe.py
-```
+Tests use a temporary directory and a simulated CLI. They cover status, patch detection, version checks, archive handling, configuration, repair, restore, watcher notifications, and UI actions. To also validate real package layouts, place the Windows CLI ZIP at `build\cli.zip` and the Marketplace ZIP at `build\marketplace.zip` before testing.
 
-The standalone executable is written to `dist\SpicetifyUpdater.exe`.
-
-## Project Layout
-
-- `main.py` — Entry point (`python main.py` or `python main.py --status`)
-- `spicetify_updater/core.py` — Detection, GitHub release lookups, Spotify management, and official Spicetify CLI + Marketplace install/update/repair/restore/uninstall logic
-- `spicetify_updater/ui.py` — CustomTkinter desktop UI
-- `assets/` — Application icon (`icon.ico`, `icon64.png`)
-- `build_exe.py` — PyInstaller one-file executable build script
-- `requirements.txt` — Python dependencies
+See the [Spicetify getting started guide](https://spicetify.app/docs/getting-started) for upstream setup and compatibility information.

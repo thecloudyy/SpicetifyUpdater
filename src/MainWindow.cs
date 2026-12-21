@@ -1,0 +1,301 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace SpicetifyUpdater
+{
+    sealed class MainWindow : Form
+    {
+        static readonly Color Surface = Color.FromArgb(30, 33, 39);
+        static readonly Color Subtle = Color.FromArgb(47, 51, 60);
+        static readonly Color Muted = Color.FromArgb(174, 181, 193);
+        static readonly Color Orange = Color.FromArgb(255, 141, 66);
+        static readonly Color Green = Color.FromArgb(101, 221, 165);
+        readonly Label title, description, cli, market, spotify, background, notice;
+        readonly Button primary, repair, restore, uninstall, refresh, toggle, details;
+        readonly TextBox activity;
+        readonly CheckBox close;
+        readonly ProgressBar bar;
+        Status status;
+        bool working, checking, expanded;
+        int compactHeight;
+
+        T Place<T>(T item, Control parent, int x, int y, int width, int height) where T : Control
+        {
+            item.SetBounds(x, y, width, height);
+            parent.Controls.Add(item);
+            return item;
+        }
+
+        Label Caption(Control parent, string text, int x, int y, int width, int height,
+                      Color color, float size = 10, bool bold = false)
+        {
+            return Place(new Label {
+                Text = text, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = color,
+                Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular), UseMnemonic = false
+            }, parent, x, y, width, height);
+        }
+
+        Button MakeButton(Control parent, string text, int x, int y, int width, int height, Action click)
+        {
+            var b = Place(new Button {
+                Text = text, BackColor = Subtle, ForeColor = Color.White, Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false
+            }, parent, x, y, width, height);
+            b.FlatAppearance.BorderSize = 0;
+            b.Click += delegate { click(); };
+            return b;
+        }
+
+        Label Component(Panel card, int x, int width, string name)
+        {
+            Caption(card, name, x, 111, width, 21, Muted, 9);
+            return Caption(card, "...", x, 132, width, 28, ForeColor, 10, true);
+        }
+
+        internal MainWindow(bool autoRefresh = true)
+        {
+            SuspendLayout();
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Text = "Spicetify Updater";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            BackColor = Color.FromArgb(18, 20, 25);
+            ForeColor = Color.FromArgb(241, 243, 247);
+            Font = new Font("Segoe UI", 10);
+            ClientSize = new Size(538, 512);
+            AutoScroll = true;
+            Place(new PictureBox { Image = Icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom }, this, 19, 17, 38, 38);
+            Caption(this, Text, 63, 14, 244, 42, ForeColor, 16, true);
+            MakeButton(this, "Help", 351, 20, 62, 32, () => Process.Start("https://spicetify.app/docs/getting-started"));
+            refresh = MakeButton(this, "Refresh", 421, 20, 93, 32, Reload);
+
+            var card = Place(new Panel { BackColor = Surface }, this, 24, 73, 490, 178);
+            title = Caption(card, "Checking your installation", 16, 10, 458, 36, Orange, 15, true);
+            description = Caption(card, "Looking for Spotify and Spicetify on this PC.", 17, 46, 456, 48, Muted);
+            Place(new Panel { BackColor = Subtle }, card, 20, 103, 450, 1);
+            cli = Component(card, 17, 126, "Spicetify CLI");
+            market = Component(card, 152, 156, "Marketplace");
+            spotify = Component(card, 312, 165, "Spotify");
+
+            primary = MakeButton(this, "Checking...", 24, 267, 490, 44, Primary);
+            primary.BackColor = Orange;
+            primary.ForeColor = BackColor;
+            primary.Font = new Font("Segoe UI", 11, FontStyle.Bold);
+            repair = MakeButton(this, "Repair", 24, 321, 149, 36, () => Run(Operation.Repair));
+            restore = MakeButton(this, "Restore Spotify", 183, 321, 172, 36, () => Run(Operation.Restore));
+            uninstall = MakeButton(this, "Uninstall", 365, 321, 149, 36, () => Run(Operation.Uninstall));
+            uninstall.ForeColor = Color.FromArgb(255, 156, 152);
+            close = Place(new CheckBox { Text = "Close and reopen Spotify automatically", Checked = true },
+                          this, 25, 365, 484, 29);
+            var panel = Place(new Panel { BackColor = Surface }, this, 24, 404, 490, 59);
+            Caption(panel, "Background updates", 14, 6, 356, 24, ForeColor, 10, true);
+            background = Caption(panel, "Checking startup settings...", 14, 29, 362, 22, Muted, 9);
+            toggle = MakeButton(panel, "Enable", 379, 13, 97, 33, Toggle);
+            bar = Place(new ProgressBar { Visible = false }, this, 24, 470, 490, 4);
+            notice = Caption(this, "", 22, 478, 376, 25, Muted, 9);
+            details = MakeButton(this, "View log", 410, 473, 104, 31, Expand);
+            details.BackColor = BackColor;
+            details.ForeColor = Muted;
+            activity = Place(new TextBox {
+                ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical, Visible = false,
+                BorderStyle = BorderStyle.None, Font = new Font("Consolas", 9), BackColor = Surface, ForeColor = ForeColor
+            }, this, 24, 518, 490, 150);
+            ResumeLayout(true);
+            EnabledActions();
+            Shown += delegate { compactHeight = ClientSize.Height; if (autoRefresh) Reload(); };
+            FormClosing += (sender, e) => { if (working) { e.Cancel = true; notice.Text = "Please wait until the operation finishes."; } };
+        }
+
+        void Expand()
+        {
+            expanded = !expanded;
+            details.Text = expanded ? "Hide log" : "View log";
+            activity.Visible = expanded;
+            var screen = Screen.FromControl(this).WorkingArea;
+            int wanted = expanded ? activity.Bottom + primary.Left : compactHeight;
+            int frame = Height - ClientSize.Height;
+            ClientSize = new Size(ClientSize.Width, Math.Min(wanted, screen.Height - frame));
+            if (Bottom > screen.Bottom) Top = Math.Max(screen.Top, screen.Bottom - Height);
+        }
+
+        void Log(string message)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<string>(Log), message); return; }
+            if (activity.TextLength > 65536) activity.Clear();
+            activity.AppendText(message + Environment.NewLine);
+        }
+
+        void Progress(int percent, string message)
+        {
+            BeginInvoke(new Action(() => { bar.Value = percent; notice.Text = message; }));
+        }
+
+        void EnabledActions()
+        {
+            bool ready = !working && status != null;
+            primary.Enabled = ready;
+            repair.Enabled = ready && status.Ready && !status.uac_elevated;
+            restore.Enabled = ready && status.cli_installed && status.spotify_desktop;
+            uninstall.Enabled = ready && !status.uac_elevated && (status.Exe != null || status.marketplace_installed);
+            toggle.Enabled = ready && !status.uac_elevated;
+            close.Enabled = !working;
+            refresh.Enabled = !checking && !working;
+            bar.Visible = working;
+        }
+
+        static void ShowComponent(Label label, string value, bool ok)
+        {
+            label.Text = value;
+            label.ForeColor = ok ? Green : Muted;
+        }
+
+        internal void Render(Status s)
+        {
+            status = s;
+            ShowComponent(cli, s.cli_installed ? "v" + s.cli_version : "Missing", s.cli_installed);
+            ShowComponent(market, !s.marketplace_installed ? "Missing" : !s.marketplace_registered ? "Disabled" :
+                s.marketplace_version == null ? "Installed" : "v" + s.marketplace_version, s.marketplace_installed && s.marketplace_registered);
+            ShowComponent(spotify, s.Ready ? s.spotify_version ?? "Desktop" : s.spotify_desktop ? "Open once" :
+                s.spotify_store ? "Store edition" : "Missing", s.Ready);
+            toggle.Text = s.background_updater_installed || s.background_updater_running ? "Remove" : "Enable";
+            background.Text = s.background_updater_running ? "Active. Checks for releases every 30 minutes." :
+                s.background_updater_installed ? "Enabled. Starts when you sign in." : "Off. Enable automatic updates and repairs at sign-in.";
+            title.ForeColor = Orange;
+            if (s.uac_elevated)
+                Display("Administrator mode", "Reopen as a regular user to manage your installation.", "Reopen normally");
+            else if (!s.spotify_desktop)
+                Display(s.spotify_store ? "Microsoft Store edition detected" : "Spotify Desktop is missing",
+                    "Get the desktop version of Spotify, sign in once, then refresh this window.", "Download Spotify Desktop");
+            else if (!s.spotify_prefs)
+                Display("Open Spotify once", "Sign in to Spotify to create your preferences, then refresh this window.", "Open Spotify");
+            else if (s.state == "not_installed")
+                Display("Ready to install", "Install Spicetify CLI and Marketplace together to customize Spotify.", "Install Spicetify");
+            else if (s.state == "incomplete")
+                Display("Incomplete installation", "Finish setting up the CLI and enabling Marketplace in Spotify.", "Complete installation");
+            else if (s.state == "update_available")
+                Display("Update available", "Latest releases   /   CLI " + (s.latest_cli_version ?? "unknown") +
+                    "    Marketplace " + (s.latest_marketplace_version ?? "unknown"), "Update Spicetify");
+            else if (s.state == "not_applied")
+                Display(s.spotify_updated ? "Spotify was updated" : "Spicetify is inactive",
+                    "Reapply your existing setup to restore Marketplace and your theme.", "Reapply to Spotify");
+            else
+            {
+                Display(s.latest_cli_version == null || s.latest_marketplace_version == null || s.marketplace_version == null ? "Spicetify is active" : "Up to date",
+                    "Spicetify CLI and Marketplace are active in Spotify.", "Reapply to Spotify");
+                title.ForeColor = Green;
+            }
+            EnabledActions();
+        }
+
+        void Display(string headline, string body, string action)
+        {
+            title.Text = headline;
+            description.Text = body;
+            primary.Text = action;
+        }
+
+        int generation;
+
+        async void Reload()
+        {
+            int id = ++generation;
+            checking = true;
+            status = null;
+            EnabledActions();
+            notice.Text = "Reading local installation...";
+            try
+            {
+                var local = await Task.Run(() => Status.Local());
+                if (IsDisposed || id != generation) return;
+                Render(local);
+                notice.Text = "Checking releases...";
+                var remote = await Task.Run(() => local.WithReleases());
+                if (IsDisposed || id != generation) return;
+                Render(remote);
+                if (remote.network_error != null) Log(remote.network_error);
+                notice.Text = remote.network_error != null ? "Release check incomplete. See log." :
+                    "Latest CLI " + remote.latest_cli_version + "    /    Marketplace " + remote.latest_marketplace_version;
+            }
+            catch (Exception ex)
+            {
+                if (IsDisposed || id != generation) return;
+                status = null;
+                notice.Text = "Check failed. See log and refresh.";
+                Log(ex.Message);
+            }
+            finally
+            {
+                if (id == generation && !IsDisposed) { checking = false; EnabledActions(); }
+            }
+        }
+
+        void Primary()
+        {
+            try
+            {
+                if (status.uac_elevated)
+                {
+                    Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                                  "\"" + Application.ExecutablePath + "\"");
+                    Close();
+                }
+                else if (!status.spotify_desktop) Process.Start("https://www.spotify.com/download/windows/");
+                else if (!status.spotify_prefs) Process.Start(Locations.Player);
+                else Run(status.state == "up_to_date" || status.state == "not_applied" ? Operation.Reapply : Operation.Install);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, Text); }
+        }
+
+        bool Confirm(string message)
+        {
+            return MessageBox.Show(this, message, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                                   MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        void Run(Operation op)
+        {
+            if (op == Operation.Uninstall && !Confirm("Restore Spotify, disable background updates and delete Spicetify, Marketplace, " +
+                "themes and settings in the default and legacy Spicetify folders?")) return;
+            bool stop = op == Operation.Restore && (status.background_updater_installed || status.background_updater_running);
+            if (stop && !Confirm("Disable background updates and restore Spotify? This keeps the watcher from immediately reapplying Spicetify.")) return;
+            bool autoClose = close.Checked;
+            Work(() => {
+                if (stop) Watcher.Disable();
+                new Installer(Log, Progress).Execute(status, op, autoClose);
+            });
+        }
+
+        void Toggle()
+        {
+            bool remove = status.background_updater_installed || status.background_updater_running;
+            Work(() => {
+                if (remove) Watcher.Disable(); else Watcher.Enable();
+                Log(remove ? "Background updates disabled." : "Background updates enabled.");
+            });
+        }
+
+        async void Work(Action action)
+        {
+            ++generation;
+            working = true;
+            bar.Value = 0;
+            notice.Text = "Working...";
+            EnabledActions();
+            try { await Task.Run(() => Watcher.Exclusive(action)); }
+            catch (Exception ex)
+            {
+                Log(ex.Message);
+                if (!expanded) Expand();
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally { working = false; Reload(); }
+        }
+    }
+}

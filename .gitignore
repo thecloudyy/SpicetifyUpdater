@@ -1,7 +1,4 @@
-__pycache__/
-*.py[cod]
-build/
-dist/
-*.spec
-.venv/
-venv/
+/build/
+/dist/
+.vs/
+*.user
