@@ -193,9 +193,11 @@ namespace SpicetifyUpdater
 
         internal void Apply(string exe, bool repair)
         {
-            if (repair) Cli.Run(exe, "restore", log, false);
+            // The CLI restarts a running player by itself unless told not to. Closing and
+            // reopening Spotify is this app's job, and optional.
+            if (repair) Cli.Run(exe, "-n restore", log, false);
             progress(88, "Applying Spicetify");
-            if (Cli.Run(exe, "backup apply", log, false) == null) Cli.Run(exe, "apply", log);
+            if (Cli.Run(exe, "-n backup apply", log, false) == null) Cli.Run(exe, "-n apply", log);
         }
 
         void WithPlayer(bool close, Action action)
@@ -215,8 +217,10 @@ namespace SpicetifyUpdater
                             if (!p.CloseMainWindow() || !p.WaitForExit(3000)) p.Kill();
                             if (!p.WaitForExit(5000)) throw new IOException("Close Spotify, then try again.");
                         }
-                        catch (InvalidOperationException) { if (!p.HasExited) throw; }
-                        catch (System.ComponentModel.Win32Exception) { if (!p.HasExited) throw; }
+                        // Closing the main process takes its helpers down too. One that is still
+                        // exiting refuses these calls, so give it a moment before reporting it.
+                        catch (InvalidOperationException) { if (!p.WaitForExit(1500)) throw; }
+                        catch (System.ComponentModel.Win32Exception) { if (!p.WaitForExit(1500)) throw; }
                     }
                 }
                 action();
@@ -265,12 +269,12 @@ namespace SpicetifyUpdater
                     if (op == Operation.Reapply)
                     {
                         progress(50, "Applying Spicetify");
-                        if (Cli.Run(status.Exe, "apply", log, false) == null) Cli.Run(status.Exe, "backup apply", log);
+                        if (Cli.Run(status.Exe, "-n apply", log, false) == null) Cli.Run(status.Exe, "-n backup apply", log);
                         return;
                     }
                     progress(45, "Restoring Spotify");
                     if (op == Operation.Restore || (status.cli_installed && status.spotify_desktop))
-                        Cli.Run(status.Exe, "restore", log, op == Operation.Restore || !File.Exists(Path.Combine(Locations.Spotify, @"Apps\xpui.spa")));
+                        Cli.Run(status.Exe, "-n restore", log, op == Operation.Restore || !File.Exists(Path.Combine(Locations.Spotify, @"Apps\xpui.spa")));
                     if (op == Operation.Uninstall) Remove(status);
                 });
             }

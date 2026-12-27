@@ -48,7 +48,10 @@ namespace SpicetifyUpdater
                 FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false
             }, parent, x, y, width, height);
             b.FlatAppearance.BorderSize = 0;
-            b.Click += delegate { click(); };
+            b.Click += delegate {
+                try { click(); }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            };
             return b;
         }
 

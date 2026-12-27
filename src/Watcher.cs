@@ -90,10 +90,39 @@ namespace SpicetifyUpdater
             using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 if (key != null) key.DeleteValue(Value, false);
             if (!Copy.Equals(Assembly.GetExecutingAssembly().Location, StringComparison.OrdinalIgnoreCase) && File.Exists(Copy))
+                DeleteWhenFree(Copy);
+        }
+
+        // Windows refuses to delete an EXE until its process is fully gone, which is
+        // slightly after the watcher releases its mutex.
+        internal static bool DeleteWhenFree(string file, int attempts = 20)
+        {
+            for (; attempts > 0; --attempts)
             {
-                try { File.Delete(Copy); }
+                try { File.Delete(file); return true; }
                 catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                Thread.Sleep(100);
             }
+            return false;
+        }
+
+        // Repeating a repair that did not help would restart Spotify every 30 minutes.
+        static string unresolved;
+
+        internal static bool ShouldAttempt(Status status)
+        {
+            return status.state != "not_applied" || Signature(status) != unresolved;
+        }
+
+        internal static void Record(Status after)
+        {
+            unresolved = after.state == "not_applied" ? Signature(after) : null;
+        }
+
+        static string Signature(Status s)
+        {
+            return s.spotify_version + "|" + s.cli_version + "|" + s.marketplace_version;
         }
 
         internal static void Log(string line)
@@ -117,6 +146,7 @@ namespace SpicetifyUpdater
             var status = Status.Local();
             if (!status.Ready || status.state == "not_installed" || status.uac_elevated) return;
             if (remote) status.Fetch();
+            if (!ShouldAttempt(status)) return;
             var installer = new Installer(Log, delegate { });
             if (status.state == "not_applied")
             {
@@ -129,6 +159,11 @@ namespace SpicetifyUpdater
             }
             else if (status.state == "incomplete" || status.state == "update_available")
                 installer.Execute(status, Operation.Install, true);
+            else return;
+            var after = Status.Local();
+            Record(after);
+            if (after.state == "not_applied")
+                Log("Spicetify is still inactive after the repair. Waiting for a Spotify or Spicetify update before trying again.");
         }
 
         internal static FileSystemWatcher Listen(string directory, AutoResetEvent changed)

@@ -104,7 +104,7 @@ namespace SpicetifyUpdater
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var request = (HttpWebRequest)WebRequest.Create(url);
-            request.UserAgent = "SpicetifyUpdater/3.1";
+            request.UserAgent = "SpicetifyUpdater/3.1.1";
             request.Timeout = request.ReadWriteTimeout = probe ? 8000 : 25000;
             request.AllowAutoRedirect = !probe;
             if (probe) request.Method = "HEAD";

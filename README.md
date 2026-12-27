@@ -23,9 +23,9 @@ If both editions are installed, **Remove Store edition** is optional and keeps S
 
 ## What changed in v3
 
-| | Original Python release | v3.1.0 |
+| | Original Python release | v3.1.1 |
 | --- | ---: | ---: |
-| EXE download | 38,135,708 bytes | 66,048 bytes (64.5 KiB) |
+| EXE download | 38,135,708 bytes | 66,560 bytes (65.0 KiB) |
 | App runtime | Bundled Python and Tk | Windows .NET Framework |
 | Background checks | Local scan every 20 seconds | Spotify file events and a 30-minute release check |
 | Routine downloads | Both packages | Only missing, outdated or unversioned packages |
@@ -44,7 +44,7 @@ The EXE is **99.83% smaller**. This measures the updater download. Spotify, the 
 
 **Enable** copies the updater to `%LOCALAPPDATA%\SpicetifyUpdater`, registers the current user's Windows Startup entry and starts the watcher. **Remove** stops it and removes the entry. The watcher can close and reopen Spotify when updating or repairing it.
 
-The watcher reacts to Spotify file replacements, waits five seconds for writes to settle, and checks GitHub every 30 minutes when a setup exists. It leaves a completely absent installation alone. The rotating log is in `%LOCALAPPDATA%\SpicetifyUpdater\background.log`.
+The watcher reacts to Spotify file replacements, waits five seconds for writes to settle, and checks GitHub every 30 minutes when a setup exists. It leaves a completely absent installation alone. If a repair does not bring Spicetify back, it waits for a new Spotify or Spicetify version instead of restarting Spotify again. The rotating log is in `%LOCALAPPDATA%\SpicetifyUpdater\background.log`.
 
 ## Command line
 

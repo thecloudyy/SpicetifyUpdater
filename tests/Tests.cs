@@ -195,6 +195,33 @@ namespace SpicetifyUpdater
             }
         }
 
+        static void RepairLoop(string root)
+        {
+            var broken = new Status { spotify_desktop = true, spotify_prefs = true, spotify_version = "1.2.3.4",
+                cli_version = "2.46.7", marketplace_installed = true, marketplace_registered = true };
+            broken.Classify();
+            Check(Watcher.ShouldAttempt(broken), "first repair runs");
+            Watcher.Record(broken);
+            Check(!Watcher.ShouldAttempt(broken), "failed repair is not repeated");
+            broken.spotify_version = "1.2.3.5";
+            Check(Watcher.ShouldAttempt(broken), "new Spotify version is tried again");
+            broken.spotify_version = "1.2.3.4";
+            broken.applied_to_spotify = true;
+            broken.Classify();
+            Watcher.Record(broken);
+            broken.applied_to_spotify = false;
+            broken.Classify();
+            Check(Watcher.ShouldAttempt(broken), "a later removal is repaired after a success");
+
+            string busy = Path.Combine(root, "busy.exe");
+            File.WriteAllText(busy, "");
+            var held = File.Open(busy, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var release = new Thread(() => { Thread.Sleep(300); held.Dispose(); });
+            release.Start();
+            Check(Watcher.DeleteWhenFree(busy) && !File.Exists(busy), "waits for the old watcher to exit");
+            release.Join();
+        }
+
         static void WatchChanges(string root)
         {
             bool ran = false;
@@ -216,7 +243,8 @@ namespace SpicetifyUpdater
         // A private copy of this test program acts as the CLI. It only records commands.
         static int FakeCli(string[] args)
         {
-            string command = string.Join(" ", args.Where(a => a != "--bypass-admin"));
+            string command = string.Join(" ", args.Where(a => a != "--bypass-admin" && a != "-n"));
+            if (args.Contains("-n")) File.AppendAllText("quiet.txt", command + "\n");
             File.AppendAllText("commands.txt", command + "\n");
             if (command == "path userdata") Console.WriteLine(Environment.CurrentDirectory);
             if (command == "-v") Console.WriteLine("2.46.7");
@@ -248,6 +276,8 @@ namespace SpicetifyUpdater
             Check(File.ReadAllText(commands).EndsWith("apply\nbackup apply\n"), "reapply fallback");
             installer.Execute(status, Operation.Restore, false);
             Check(File.ReadAllText(commands).EndsWith("restore\n"), "restore");
+            Check(File.ReadAllText(Path.Combine(root, "quiet.txt")) ==
+                "restore\nbackup apply\napply\napply\nbackup apply\nrestore\n", "the CLI never restarts Spotify itself");
             Fixture(root, "restore.fail");
             try { installer.Execute(status, Operation.Restore, false); Check(false, "restore error missed"); }
             catch (InvalidOperationException) { Check(true, "restore failure reported"); }
@@ -264,6 +294,7 @@ namespace SpicetifyUpdater
                 PatchDetection(root);
                 Archives(root);
                 WatchChanges(root);
+                RepairLoop(root);
                 Commands(root);
                 SpotifyMigration();
                 Interface();
