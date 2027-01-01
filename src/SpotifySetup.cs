@@ -42,10 +42,14 @@ namespace SpicetifyUpdater
                 var error = process.StandardError.ReadToEndAsync();
                 if (!process.WaitForExit(120000))
                 {
-                    process.Kill();
+                    try { process.Kill(); }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
                     throw new TimeoutException(failure + " Windows timed out.");
                 }
-                if (process.ExitCode != 0) throw new InvalidOperationException(failure + "\n" + error.Result.Trim());
+                error.Wait(3000);
+                string stderr = error.IsCompleted ? error.Result.Trim() : "";
+                if (process.ExitCode != 0) throw new InvalidOperationException(failure + "\n" + stderr);
             }
         }
 
@@ -53,7 +57,7 @@ namespace SpicetifyUpdater
         {
             PowerShell(
                 "$sig = Get-AuthenticodeSignature -LiteralPath $env:SPOTIFY_SETUP_PATH; " +
-                "if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Spotify AB') " +
+                "if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Spotify AB') " +
                 "{ throw 'Expected a valid signature from Spotify AB.' }",
                 "Could not verify SpotifySetup.exe. Setup stopped.", file);
         }

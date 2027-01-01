@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -27,9 +28,14 @@ namespace SpicetifyUpdater
 
         public static string FindCli()
         {
-            foreach (string folder in new[] { Bin }.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')))
+            var candidates = new List<string> { Bin, Legacy };
+            string processPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+            candidates.AddRange(processPath.Split(';'));
+            string userPath = Registry.GetValue(@"HKEY_CURRENT_USER\Environment", "Path", "") as string;
+            if (!string.IsNullOrEmpty(userPath)) candidates.AddRange(userPath.Split(';'));
+            foreach (string folder in candidates)
             {
-                string dir = folder.Trim().Trim('"');
+                string dir = Environment.ExpandEnvironmentVariables(folder.Trim().Trim('"'));
                 if (!Regex.IsMatch(dir, @"^[a-zA-Z]:\\")) continue;
                 try
                 {
@@ -44,6 +50,13 @@ namespace SpicetifyUpdater
 
     static class Cli
     {
+        internal static string CleanOutput(string text)
+        {
+            string s = Regex.Replace(text ?? "", @"\x1b\[[0-9;?]*[ -/]*[@-~]", "");
+            s = Regex.Replace(s, @"[^\r\n]*\r(?!\n)", "");
+            return Regex.Replace(s, @"(\r?\n){3,}", "\n\n").Trim();
+        }
+
         public static string Run(string exe, string args, Action<string> log = null, bool required = true)
         {
             if (log != null) log("> spicetify " + args);
@@ -57,12 +70,18 @@ namespace SpicetifyUpdater
                 process.StandardInput.Close();
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
-                if (!process.WaitForExit(log == null ? 10000 : 120000))
+                if (!process.WaitForExit(log == null ? 15000 : 180000))
                 {
-                    process.Kill();
-                    throw new TimeoutException("Timed out running spicetify " + args);
+                    try { process.Kill(); }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    if (required) throw new TimeoutException("Timed out running spicetify " + args);
+                    return null;
                 }
-                string output = Regex.Replace(stdout.Result + "\n" + stderr.Result, @"\x1b\[[0-9;?]*[ -/]*[@-~]", "").Trim();
+                Task.WhenAll(stdout, stderr).Wait(5000);
+                string outText = stdout.IsCompleted ? stdout.Result : "";
+                string errText = stderr.IsCompleted ? stderr.Result : "";
+                string output = CleanOutput(outText + "\n" + errText);
                 if (log != null && output.Length != 0) log(output);
                 if (process.ExitCode == 0) return output;
                 if (required) throw new InvalidOperationException("spicetify " + args + " failed.\n" + output);
@@ -91,20 +110,41 @@ namespace SpicetifyUpdater
             return m.Success ? m.Value : null;
         }
 
+        static int ComparePrerelease(string left, string right)
+        {
+            string[] a = left.Split('.'), b = right.Split('.');
+            int len = Math.Min(a.Length, b.Length);
+            for (int i = 0; i < len; ++i)
+            {
+                int na, nb;
+                int cmp = int.TryParse(a[i], out na) && int.TryParse(b[i], out nb)
+                    ? na.CompareTo(nb)
+                    : string.Compare(a[i], b[i], StringComparison.OrdinalIgnoreCase);
+                if (cmp != 0) return cmp;
+            }
+            return a.Length.CompareTo(b.Length);
+        }
+
         public static bool Newer(string latest, string installed)
         {
             if (latest == null || installed == null) return false;
+            int li = latest.IndexOf('-'), ri = installed.IndexOf('-');
             Version left, right;
-            if (!Version.TryParse(latest.Split('-')[0], out left) || !Version.TryParse(installed.Split('-')[0], out right))
+            if (!Version.TryParse(li >= 0 ? latest.Substring(0, li) : latest, out left) ||
+                !Version.TryParse(ri >= 0 ? installed.Substring(0, ri) : installed, out right))
                 return false;
-            return left > right || (left == right && !latest.Contains("-") && installed.Contains("-"));
+            if (left != right) return left > right;
+            if (li < 0 && ri >= 0) return true;
+            if (li >= 0 && ri >= 0) return ComparePrerelease(latest.Substring(li + 1), installed.Substring(ri + 1)) > 0;
+            return false;
         }
 
         public static HttpWebResponse Open(string url, bool probe = false)
         {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }
+            catch (NotSupportedException) { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
             var request = (HttpWebRequest)WebRequest.Create(url);
-            request.UserAgent = "SpicetifyUpdater/3.1.1";
+            request.UserAgent = "SpicetifyUpdater/" + Program.AppVersion;
             request.Timeout = request.ReadWriteTimeout = probe ? 8000 : 25000;
             request.AllowAutoRedirect = !probe;
             if (probe) request.Method = "HEAD";
@@ -119,10 +159,16 @@ namespace SpicetifyUpdater
                 using (var response = Open("https://github.com/" + relative, true))
                 {
                     string location = response.Headers["Location"] ?? "";
-                    if (location.Contains("/tag/") && VersionOf(location) != null) return VersionOf(location);
+                    int tagIndex = location.IndexOf("/tag/", StringComparison.OrdinalIgnoreCase);
+                    if (tagIndex >= 0)
+                    {
+                        string version = VersionOf(location.Substring(tagIndex + 5));
+                        if (version != null) return version;
+                    }
                 }
             }
             catch (WebException ex) { if (ex.Response != null) ex.Response.Dispose(); }
+            catch (IOException) { }
             try
             {
                 using (var response = Open("https://api.github.com/repos/" + relative))
@@ -143,16 +189,30 @@ namespace SpicetifyUpdater
         public bool is_installed, applied_to_spotify, spotify_updated, cli_installed, marketplace_installed;
         public bool marketplace_registered, spotify_desktop, spotify_store, spotify_prefs, is_admin, uac_elevated;
         public bool background_updater_installed, background_updater_running;
+        public bool background_updater_startup_disabled, background_updater_outdated;
         internal string Exe, Data;
+        internal bool BackgroundEntryPresent, BackupOutdated;
         internal bool Ready { get { return spotify_desktop && spotify_prefs; } }
+
+        internal static string ReadText(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream))
+                return reader.ReadToEnd();
+        }
 
         internal static string Setting(string file, string section, string key)
         {
             if (!File.Exists(file)) return null;
+            string text;
+            try { text = ReadText(file); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
             bool inside = false;
-            foreach (string raw in File.ReadLines(file))
+            foreach (string raw in text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
             {
                 string line = raw.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
                 if (line.StartsWith("[")) inside = line.Equals("[" + section + "]", StringComparison.OrdinalIgnoreCase);
                 int split = line.IndexOf('=');
                 if (inside && split > 0 && line.Substring(0, split).Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
@@ -171,8 +231,13 @@ namespace SpicetifyUpdater
                 !File.Exists(Path.Combine(ui, "spicetify-routes-marketplace.js")) ||
                 File.GetLastWriteTimeUtc(Path.Combine(folder, "Spotify.exe")) > File.GetLastWriteTimeUtc(index).AddMinutes(1))
                 return false;
-            string html = File.ReadAllText(index);
-            return html.Contains("marketplace") && (html.Contains("spicetifyWrapper.js") || html.Contains("Spicetify.Config"));
+            try
+            {
+                string html = ReadText(index);
+                return html.Contains("marketplace") && (html.Contains("spicetifyWrapper.js") || html.Contains("Spicetify.Config"));
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         internal void Classify()
@@ -191,7 +256,11 @@ namespace SpicetifyUpdater
                 spotify_desktop = File.Exists(Locations.Player),
                 spotify_prefs = File.Exists(Path.Combine(Locations.Spotify, "prefs")),
                 is_admin = Locations.Admin, uac_elevated = Locations.Elevated,
-                background_updater_installed = Watcher.Installed, background_updater_running = Watcher.Running,
+                background_updater_installed = Watcher.Installed,
+                background_updater_running = Watcher.Running,
+                background_updater_startup_disabled = Watcher.StartupDisabled,
+                background_updater_outdated = Watcher.Outdated,
+                BackgroundEntryPresent = Watcher.RunEntryPresent,
                 Exe = Locations.FindCli(), Data = Locations.Data
             };
             try { s.spotify_store = SpotifySetup.StoreInstalled(); }
@@ -209,12 +278,19 @@ namespace SpicetifyUpdater
             string market = Path.Combine(s.Data, @"CustomApps\marketplace");
             s.marketplace_installed = File.Exists(Path.Combine(market, "manifest.json")) || File.Exists(Path.Combine(market, "index.js"));
             string stamp = Path.Combine(market, ".marketplace-version");
-            if (s.marketplace_installed && File.Exists(stamp)) s.marketplace_version = Releases.VersionOf(File.ReadAllText(stamp));
+            if (s.marketplace_installed && File.Exists(stamp))
+            {
+                try { s.marketplace_version = Releases.VersionOf(ReadText(stamp)); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
             string config = Path.Combine(s.Data, "config-xpui.ini");
             string apps = Setting(config, "AdditionalOptions", "custom_apps");
             if (apps == null && s.cli_version != null) apps = Cli.Run(s.Exe, "config custom_apps", required: false);
             s.marketplace_registered = Regex.Split(apps ?? "", @"[\s|]+").Contains("marketplace", StringComparer.OrdinalIgnoreCase);
             string backup = Regex.Match(Setting(config, "Backup", "version") ?? "", @"^\d+\.\d+\.\d+\.\d+").Value;
+            string backupWith = Releases.VersionOf(Setting(config, "Backup", "with"));
+            s.BackupOutdated = s.cli_version != null && backupWith != null && !backupWith.Equals(s.cli_version, StringComparison.OrdinalIgnoreCase);
             s.spotify_updated = s.cli_version != null && s.spotify_desktop && backup.Length > 0 && backup != s.spotify_version;
             s.applied_to_spotify = s.spotify_desktop && !s.spotify_updated && Patched(Locations.Spotify);
             s.Classify();

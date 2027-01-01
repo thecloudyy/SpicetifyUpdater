@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
@@ -54,29 +56,47 @@ namespace SpicetifyUpdater
         {
             string arch = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432") ??
                           Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE");
-            return arch == "ARM64" ? "arm64" : Environment.Is64BitOperatingSystem ? "x64" : "x32";
+            return string.Equals(arch, "ARM64", StringComparison.OrdinalIgnoreCase) ? "arm64"
+                : Environment.Is64BitOperatingSystem ? "x64" : "x32";
         }
 
         internal void Download(string url, string path, string label, int begin, int end)
         {
             log(label);
             progress(begin, label);
-            using (var response = Releases.Open(url))
-            using (var stream = response.GetResponseStream())
-            using (var output = File.Create(path))
+            Exception lastError = null;
+            for (int attempt = 1; attempt <= 3; ++attempt)
             {
-                byte[] buffer = new byte[65536];
-                int count, last = begin;
-                while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
+                try
                 {
-                    output.Write(buffer, 0, count);
-                    if (response.ContentLength <= 0) continue;
-                    int step = begin + (int)((end - begin) * output.Position / response.ContentLength);
-                    if (step > last) progress(last = step, label);
+                    using (var response = Releases.Open(url))
+                    using (var stream = response.GetResponseStream())
+                    using (var output = File.Create(path))
+                    {
+                        byte[] buffer = new byte[65536];
+                        int count, last = begin;
+                        while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            output.Write(buffer, 0, count);
+                            if (response.ContentLength <= 0) continue;
+                            int step = begin + (int)((end - begin) * output.Position / response.ContentLength);
+                            step = Math.Min(end, Math.Max(begin, step));
+                            if (step > last) progress(last = step, label);
+                        }
+                        if (output.Length == 0 || (response.ContentLength >= 0 && output.Length != response.ContentLength))
+                            throw new IOException("Incomplete download. Please try again.");
+                    }
+                    return;
                 }
-                if (output.Length == 0 || (response.ContentLength >= 0 && output.Length != response.ContentLength))
-                    throw new IOException("Incomplete download. Please try again.");
+                catch (WebException ex)
+                {
+                    if (ex.Response != null) ex.Response.Dispose();
+                    lastError = ex;
+                }
+                catch (IOException ex) { lastError = ex; }
+                if (attempt < 3) Thread.Sleep(1500);
             }
+            throw lastError;
         }
 
         internal static string Extract(string archive, string target, bool cli)
@@ -90,6 +110,30 @@ namespace SpicetifyUpdater
             return target;
         }
 
+        static void CopyFileWithRetry(string source, string destination, bool overwrite)
+        {
+            for (int attempt = 1; ; ++attempt)
+            {
+                try { File.Copy(source, destination, overwrite); return; }
+                catch (IOException) { if (attempt >= 10) throw; }
+                catch (UnauthorizedAccessException) { if (attempt >= 10) throw; }
+                Thread.Sleep(100);
+            }
+        }
+
+        static void TryDeleteDirectory(string path, int attempts = 15)
+        {
+            if (!Directory.Exists(path)) return;
+            for (int i = 0; i < attempts; ++i)
+            {
+                try { Directory.Delete(path, true); return; }
+                catch (DirectoryNotFoundException) { return; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                Thread.Sleep(100);
+            }
+        }
+
         static void CopyTree(string source, string destination, bool overwrite)
         {
             if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
@@ -98,7 +142,7 @@ namespace SpicetifyUpdater
             foreach (string file in Directory.GetFiles(source))
             {
                 string target = Path.Combine(destination, Path.GetFileName(file));
-                if (overwrite || !File.Exists(target)) File.Copy(file, target, overwrite);
+                if (overwrite || !File.Exists(target)) CopyFileWithRetry(file, target, overwrite);
             }
             foreach (string folder in Directory.GetDirectories(source))
                 CopyTree(folder, Path.Combine(destination, Path.GetFileName(folder)), overwrite);
@@ -119,29 +163,41 @@ namespace SpicetifyUpdater
                     if (Directory.Exists(previous)) Directory.Move(previous, destination);
                     throw;
                 }
-                if (Directory.Exists(previous)) Directory.Delete(previous, true);
+                TryDeleteDirectory(previous);
             }
-            finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
+            finally { TryDeleteDirectory(stage); }
         }
 
         internal void Configure(string exe, string market, string theme)
         {
             string data = Cli.UserData(exe);
-            if (!File.Exists(Path.Combine(data, "config-xpui.ini")))
+            string configFile = Path.Combine(data, "config-xpui.ini");
+            if (!File.Exists(configFile))
             {
                 Cli.Run(exe, "", log);
                 data = Cli.UserData(exe);
+                configFile = Path.Combine(data, "config-xpui.ini");
+            }
+            if (File.Exists(configFile))
+            {
+                string sp = Status.Setting(configFile, "Setting", "spotify_path");
+                if (!string.IsNullOrEmpty(sp) && !Directory.Exists(sp) && Directory.Exists(Locations.Spotify))
+                    Cli.Run(exe, "config spotify_path \"" + Locations.Spotify + "\"", log, false);
+                string pp = Status.Setting(configFile, "Setting", "prefs_path");
+                string defaultPrefs = Path.Combine(Locations.Spotify, "prefs");
+                if (!string.IsNullOrEmpty(pp) && !File.Exists(pp) && File.Exists(defaultPrefs))
+                    Cli.Run(exe, "config prefs_path \"" + defaultPrefs + "\"", log, false);
             }
             if (market != null)
             {
                 ReplaceMarket(market, Path.Combine(data, @"CustomApps\marketplace"));
                 string folder = Directory.CreateDirectory(Path.Combine(data, @"Themes\marketplace")).FullName;
-                File.Copy(theme, Path.Combine(folder, "color.ini"), true);
+                CopyFileWithRetry(theme, Path.Combine(folder, "color.ini"), true);
             }
             Cli.Run(exe, "config custom_apps spicetify-marketplace- -q", log, false);
             Cli.Run(exe, "config custom_apps marketplace", log);
             Cli.Run(exe, "config inject_css 1 replace_colors 1", log);
-            string current = Status.Setting(Path.Combine(data, "config-xpui.ini"), "Setting", "current_theme")
+            string current = Status.Setting(configFile, "Setting", "current_theme")
                              ?? Cli.Run(exe, "config current_theme", log);
             if (current.Length == 0 || current.Equals("SpicetifyDefault", StringComparison.OrdinalIgnoreCase))
                 Cli.Run(exe, "config current_theme marketplace", log);
@@ -187,17 +243,35 @@ namespace SpicetifyUpdater
                     exe = Path.Combine(Locations.Bin, "spicetify.exe");
                 }
                 Configure(exe, market, theme);
-                Apply(exe, repair);
+                bool refreshBackup = repair || (cli != null && status.cli_installed) || status.BackupOutdated;
+                Apply(exe, refreshBackup);
             });
         }
 
-        internal void Apply(string exe, bool repair)
+        internal void Apply(string exe, bool refreshBackup)
         {
             // The CLI restarts a running player by itself unless told not to. Closing and
             // reopening Spotify is this app's job, and optional.
-            if (repair) Cli.Run(exe, "-n restore", log, false);
+            if (refreshBackup) Cli.Run(exe, "-n restore", log, false);
             progress(88, "Applying Spicetify");
             if (Cli.Run(exe, "-n backup apply", log, false) == null) Cli.Run(exe, "-n apply", log);
+        }
+
+        static bool WaitForPlayerExit(int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                var remaining = Native.FindByPath(Locations.Player);
+                int count = remaining.Count;
+                foreach (var p in remaining) p.Dispose();
+                if (count == 0) return true;
+                Thread.Sleep(100);
+            }
+            var final = Native.FindByPath(Locations.Player);
+            int left = final.Count;
+            foreach (var p in final) p.Dispose();
+            return left == 0;
         }
 
         void WithPlayer(bool close, Action action)
@@ -207,20 +281,30 @@ namespace SpicetifyUpdater
             {
                 if (close)
                 {
-                    foreach (var p in Process.GetProcessesByName("Spotify"))
-                    using (p)
+                    var processes = Native.FindByPath(Locations.Player);
+                    if (processes.Count > 0)
                     {
-                        try
+                        reopen = true;
+                        // Ask main windows to close first so Chromium shuts down helper processes cleanly.
+                        foreach (var p in processes)
+                        using (p)
                         {
-                            if (!Locations.Player.Equals(p.MainModule.FileName, StringComparison.OrdinalIgnoreCase)) continue;
-                            reopen = true;
-                            if (!p.CloseMainWindow() || !p.WaitForExit(3000)) p.Kill();
-                            if (!p.WaitForExit(5000)) throw new IOException("Close Spotify, then try again.");
+                            try { if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); }
+                            catch (InvalidOperationException) { }
+                            catch (System.ComponentModel.Win32Exception) { }
                         }
-                        // Closing the main process takes its helpers down too. One that is still
-                        // exiting refuses these calls, so give it a moment before reporting it.
-                        catch (InvalidOperationException) { if (!p.WaitForExit(1500)) throw; }
-                        catch (System.ComponentModel.Win32Exception) { if (!p.WaitForExit(1500)) throw; }
+                        if (!WaitForPlayerExit(3000))
+                        {
+                            foreach (var p in Native.FindByPath(Locations.Player))
+                            using (p)
+                            {
+                                try { p.Kill(); }
+                                catch (InvalidOperationException) { }
+                                catch (System.ComponentModel.Win32Exception) { }
+                            }
+                            if (!WaitForPlayerExit(5000))
+                                throw new IOException("Close Spotify, then try again.");
+                        }
                     }
                 }
                 action();
@@ -229,7 +313,12 @@ namespace SpicetifyUpdater
             {
                 if (reopen && File.Exists(Locations.Player))
                 {
-                    try { Process.Start(Locations.Player).Dispose(); }
+                    try
+                    {
+                        using (Process.Start(new ProcessStartInfo(Locations.Player) {
+                            UseShellExecute = true, WorkingDirectory = Locations.Spotify
+                        })) { }
+                    }
                     catch (Exception ex) { log("Could not reopen Spotify. " + ex.Message); }
                 }
             }
@@ -244,7 +333,8 @@ namespace SpicetifyUpdater
                 if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Linked folder left untouched. " + dir);
                 log("Removing " + dir);
-                Directory.Delete(dir, true);
+                TryDeleteDirectory(dir, 20);
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
             }
             UpdatePath(true);
             if (!status.Data.Equals(Locations.Data, StringComparison.OrdinalIgnoreCase))
@@ -260,7 +350,7 @@ namespace SpicetifyUpdater
             {
                 string temp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "Spicetify-" + Guid.NewGuid().ToString("N"))).FullName;
                 try { Install(status, op == Operation.Repair, close, temp); }
-                finally { Directory.Delete(temp, true); }
+                finally { TryDeleteDirectory(temp); }
             }
             else
             {
@@ -269,7 +359,14 @@ namespace SpicetifyUpdater
                     if (op == Operation.Reapply)
                     {
                         progress(50, "Applying Spicetify");
-                        if (Cli.Run(status.Exe, "-n apply", log, false) == null) Cli.Run(status.Exe, "-n backup apply", log);
+                        if (status.spotify_updated)
+                        {
+                            if (Cli.Run(status.Exe, "-n backup apply", log, false) == null) Cli.Run(status.Exe, "-n apply", log);
+                        }
+                        else if (status.BackupOutdated)
+                            Apply(status.Exe, true);
+                        else if (Cli.Run(status.Exe, "-n apply", log, false) == null)
+                            Cli.Run(status.Exe, "-n backup apply", log);
                         return;
                     }
                     progress(45, "Restoring Spotify");

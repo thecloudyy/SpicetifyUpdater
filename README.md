@@ -23,14 +23,14 @@ If both editions are installed, **Remove Store edition** is optional and keeps S
 
 ## What changed in v3
 
-| | Original Python release | v3.1.1 |
+| | Original Python release | v3.2.0 |
 | --- | ---: | ---: |
-| EXE download | 38,135,708 bytes | 66,560 bytes (65.0 KiB) |
+| EXE download | 38,135,708 bytes | 78,848 bytes (77.0 KiB) |
 | App runtime | Bundled Python and Tk | Windows .NET Framework |
 | Background checks | Local scan every 20 seconds | Spotify file events and a 30-minute release check |
 | Routine downloads | Both packages | Only missing, outdated or unversioned packages |
 
-The EXE is **99.83% smaller**. This measures the updater download. Spotify, the shared Windows runtime, Spicetify CLI and Marketplace are separate. The updater streams packages to a temporary folder and checks their layout before closing Spotify. It preserves your selected custom theme.
+The EXE is **99.79% smaller**. This measures the updater download. Spotify, the shared Windows runtime, Spicetify CLI and Marketplace are separate. The updater streams packages to a temporary folder and checks their layout before closing Spotify. It preserves your selected custom theme.
 
 ## Controls
 
@@ -42,9 +42,9 @@ The EXE is **99.83% smaller**. This measures the updater download. Spotify, the 
 
 ### Optional background updates
 
-**Enable** copies the updater to `%LOCALAPPDATA%\SpicetifyUpdater`, registers the current user's Windows Startup entry and starts the watcher. **Remove** stops it and removes the entry. The watcher can close and reopen Spotify when updating or repairing it.
+**Enable** copies the updater to `%LOCALAPPDATA%\SpicetifyUpdater`, registers the current user's Windows Startup entry, clears any disabled Windows Startup approval flag, and starts the watcher. **Remove** stops it and removes the startup entries. If Windows Startup disabled the entry, the watcher is not running, or an older background copy is active, the app shows a **Fix**, **Start**, or **Update** action alongside **Remove**. The watcher can close and reopen Spotify when updating or repairing it.
 
-The watcher reacts to Spotify file replacements, waits five seconds for writes to settle, and checks GitHub every 30 minutes when a setup exists. It leaves a completely absent installation alone. If a repair does not bring Spicetify back, it waits for a new Spotify or Spicetify version instead of restarting Spotify again. The rotating log is in `%LOCALAPPDATA%\SpicetifyUpdater\background.log`.
+The watcher reacts to Spotify file replacements and in-place writes, waits until file activity settles for five seconds, checks GitHub for newer CLI and Marketplace releases when Spotify updates or every 30 minutes (with quick retries after boot if offline), and leaves a completely absent installation alone. If an update or repair does not activate Spicetify, it waits for a new Spotify or Spicetify version instead of restarting Spotify repeatedly. The rotating log is in `%LOCALAPPDATA%\SpicetifyUpdater\background.log`.
 
 ## Command line
 
